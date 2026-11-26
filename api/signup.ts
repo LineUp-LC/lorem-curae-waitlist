@@ -4,7 +4,7 @@ import { MAX_FOUNDING_MEMBER_CREATORS } from '../src/lib/foundingMembers.js';
 import { NOT_REMOVED_VIEW } from './_outreach.js';
 import { firstForwardedFor, underRequestLimit } from './_rateLimit.js';
 import { greetingHtml, validateFirstName } from './_greeting.js';
-import { sendTextOfferEmail } from '../supabase/functions/_shared/textOfferEmail.js';
+import { sendClaimedOfferOrUndo, type TextOfferRpc } from '../supabase/functions/_shared/textOfferEmail.js';
 
 // ----------------------------------------------------------------------------
 // API HANDLER - Waitlist Signup
@@ -276,27 +276,34 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
               .single();
 
             if (config && (config as { slots_remaining: number }).slots_remaining > 0) {
-              const now = new Date();
-              const expiresAt = new Date(now.getTime() + 48 * 60 * 60 * 1000);
-
-              await supabase
-                .from('waitlist')
-                .update({
-                  text_opt_in_offer_sent_at: now.toISOString(),
-                  text_opt_in_expires_at: expiresAt.toISOString(),
-                })
-                .eq('id', data.id);
-
-              // The one copy of this email (#35 item 6), shared with the pass-on
-              // and the unsubscribe edge function. It never throws.
-              const sent = await sendTextOfferEmail(
-                resendApiKey,
-                trimmedEmail,
-                greetingHtml(firstNameValue),
-                (data.unsubscribe_token as string | null) ?? null,
-              );
-              if (!sent.ok) {
-                console.error('[signup] Text opt-in offer email failed (non-fatal):', sent.status ?? '', sent.error);
+              // Stamp the offer and mint its code in one guarded database step
+              // (start_text_offer, migration 20261126033805_text_offer_codes.sql):
+              // only a person never offered before is stamped. NULL = not stamped.
+              const { data: offerCode, error: startErr } = await supabase.rpc('start_text_offer', {
+                p_waitlist_id: data.id,
+              });
+              if (startErr) {
+                console.error(JSON.stringify({ level: 'error', event: 'text_offer_start_failed', error: startErr.message }));
+              } else if (typeof offerCode === 'string' && offerCode) {
+                // The one copy of this email (#35 item 6), shared with the pass-on
+                // and the edge functions. If it does not send, the stamp and the
+                // code are undone so the spot is free again (waitlist 27). Never throws.
+                const rpc: TextOfferRpc = (fn, args) => supabase.rpc(fn, args);
+                const result = await sendClaimedOfferOrUndo(
+                  rpc,
+                  resendApiKey,
+                  {
+                    waitlist_id: data.id as string,
+                    email: trimmedEmail,
+                    first_name: firstNameValue,
+                    unsubscribe_token: (data.unsubscribe_token as string | null) ?? null,
+                    offer_code: offerCode,
+                  },
+                  greetingHtml,
+                );
+                if (!result.sent) {
+                  console.error(JSON.stringify({ level: 'error', event: 'signup_text_offer_not_sent', undone: result.undone }));
+                }
               }
             }
           }

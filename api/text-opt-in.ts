@@ -1,39 +1,25 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { createClient } from '@supabase/supabase-js';
 import { passOnTextOffer } from './_textOffer.js';
-import { checkSendable } from './_outreach.js';
+import { TEXT_OFFER_CODE_RE } from '../supabase/functions/_shared/textOfferEmail.js';
 
-// The ONE way an offer ends without an accept: a decline, or an accept that came
-// too late (#35 item 5). Only a row that was offered, and has neither accepted nor
-// already declined, is changed, and the spot passes on only when this write changed
-// it. Two declines, a decline racing an accept that already landed, a repeated late
-// accept, or a decline with no offer behind it all change nothing and pass nothing
-// on. accept_text_offer refuses a declined row under its own row lock, so the race
-// the other way round is covered there.
-async function declineAndPassOn(
-  supabase: SupabaseClient,
-  resendApiKey: string,
-  waitlistId: string,
-  createdAt: string,
-): Promise<{ ok: boolean }> {
-  const { data: declined, error } = await supabase
-    .from('waitlist')
-    .update({ text_opt_in_declined: true })
-    .eq('id', waitlistId)
-    .eq('text_opt_in', false)
-    .eq('text_opt_in_declined', false)
-    .not('text_opt_in_offer_sent_at', 'is', null)
-    .select('id');
-
-  if (error) {
-    console.error(JSON.stringify({ level: 'error', event: 'text_offer_decline_failed', error: error.message }));
-    return { ok: false };
-  }
-  if (declined && declined.length > 0) {
-    await passOnTextOffer(supabase, resendApiKey, createdAt);
-  }
-  return { ok: true };
-}
+// ----------------------------------------------------------------------------
+// ACCEPT OR DECLINE A TEXT OFFER, BY ITS CODE ONLY (waitlist 27, Ethan's 1a)
+//
+// Body: { code, action: 'accept' | 'decline', phone_number? }. The code is the
+// one in the offer email's link (/member?code=...), minted by the database.
+// An email address is no longer read: anyone could send anyone's.
+//
+// answer_text_offer (migration 20261126033805_text_offer_codes.sql) checks the
+// code, that it is unused, and that the offer is active and not expired, under
+// the waitlist row lock, then accepts through accept_text_offer or declines
+// through the old guarded decline write. A code works once.
+//
+// A wrong, used or expired code, or an offer that is no longer active
+// (accepted, declined, unsubscribed, Removed), gets the SAME answer, 404
+// offer-unavailable, and changes nothing. An expired offer is passed on by the
+// hourly text-offer-expiry job, never from here.
+// ----------------------------------------------------------------------------
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (req.method !== 'POST') {
@@ -48,114 +34,62 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return res.status(500).json({ error: 'Server misconfiguration' });
   }
 
-  const { email, phone_number, action } = req.body || {};
+  const { code, phone_number, action } = req.body || {};
 
-  if (!email || typeof email !== 'string') {
-    return res.status(400).json({ error: 'email is required' });
-  }
   if (action !== 'accept' && action !== 'decline') {
     return res.status(400).json({ error: 'action must be "accept" or "decline"' });
   }
 
-  const trimmedEmail = email.trim().toLowerCase();
+  const offerCode = typeof code === 'string' ? code.trim().toLowerCase() : '';
+  if (!TEXT_OFFER_CODE_RE.test(offerCode)) {
+    return res.status(404).json({ error: 'offer-unavailable' });
+  }
+
+  let phone: string | null = null;
+  if (action === 'accept') {
+    const trimmedPhone = typeof phone_number === 'string' ? phone_number.trim() : '';
+    if (!trimmedPhone) {
+      return res.status(400).json({ error: 'phone_number is required' });
+    }
+    // Validate phone: digits, spaces, hyphens, parentheses, plus sign. 7 to 20 chars.
+    if (!/^[\d\s\-()+.]{7,20}$/.test(trimmedPhone)) {
+      return res.status(400).json({ error: 'invalid phone number format' });
+    }
+    phone = trimmedPhone;
+  }
 
   const supabase = createClient(supabaseUrl, serviceRoleKey, {
     auth: { autoRefreshToken: false, persistSession: false },
   });
 
-  const { data: row, error: rowErr } = await supabase
-    .from('waitlist')
-    .select('id, email, created_at, unsubscribed_at, text_opt_in, text_opt_in_declined, text_opt_in_offer_sent_at, text_opt_in_expires_at')
-    .eq('email', trimmedEmail)
-    .maybeSingle();
-
-  if (rowErr || !row) {
-    return res.status(404).json({ error: 'not-found' });
-  }
-
-  // A Removed or unsubscribed person is out of every text send (#26). Answer as
-  // if there were no record, so the response reveals nothing. A failed read
-  // does not let them through.
-  const contact = await checkSendable(supabase, {
-    id: row.id as string,
-    unsubscribed_at: row.unsubscribed_at as string | null,
+  const { data, error } = await supabase.rpc('answer_text_offer', {
+    p_code: offerCode,
+    p_action: action,
+    p_phone: phone,
   });
-  if (!contact.sendable && contact.reason === 'read_failed') {
+  if (error) {
+    console.error(JSON.stringify({ level: 'error', event: 'text_offer_answer_failed', error: error.message }));
     return res.status(500).json({ error: 'server-error' });
   }
-  if (!contact.sendable) {
-    return res.status(404).json({ error: 'not-found' });
-  }
 
-  if (row.text_opt_in) {
-    return res.status(409).json({ error: 'already-opted-in' });
-  }
-
-  if (action === 'accept') {
-    if (!row.text_opt_in_offer_sent_at) {
-      return res.status(400).json({ error: 'no-offer-active' });
-    }
-
-    const expiresAt = row.text_opt_in_expires_at ? new Date(row.text_opt_in_expires_at as string) : null;
-    if (!expiresAt || expiresAt < new Date()) {
-      // Offer expired: treated as a decline, through the same guarded write, so
-      // repeating the request (or an accept after a decline) never passes the
-      // spot on a second time.
-      const outcome = await declineAndPassOn(supabase, resendApiKey, row.id as string, row.created_at as string);
-      if (!outcome.ok) return res.status(500).json({ error: 'server-error' });
-      return res.status(410).json({ error: 'offer-expired' });
-    }
-
-    const trimmedPhone = typeof phone_number === 'string' ? phone_number.trim() : '';
-    if (!trimmedPhone) {
-      return res.status(400).json({ error: 'phone_number is required' });
-    }
-    // Validate phone: digits, spaces, hyphens, parentheses, plus sign — 7 to 20 chars
-    if (!/^[\d\s\-()+.]{7,20}$/.test(trimmedPhone)) {
-      return res.status(400).json({ error: 'invalid phone number format' });
-    }
-
-    // Claim the slot and record the opt-in in ONE locked database step
-    // (accept_text_offer, migration 20261124202256_text_offer_accept.sql). It
-    // decrements slots_remaining inside the database, so a spot freed by a
-    // removal meanwhile is never lost, and it re-checks Removed and
-    // unsubscribed under the row lock, so an accept can never write
-    // text_opt_in or a phone number onto someone who opted out after the
-    // checks above. Anything but 'accepted' writes nothing.
-    const { data: outcome, error: acceptErr } = await supabase.rpc('accept_text_offer', {
-      p_waitlist_id: row.id,
-      p_phone: trimmedPhone,
-    });
-    if (acceptErr) {
-      console.error(JSON.stringify({ level: 'error', event: 'text_offer_accept_failed', error: acceptErr.message }));
+  const row = (Array.isArray(data) ? data[0] : data) as { outcome?: string; pass_on_after?: string | null } | null;
+  switch (row?.outcome) {
+    case 'accepted':
+      return res.status(200).json({ success: true });
+    case 'declined':
+      // The spot was never consumed, so slots_remaining is untouched; it passes
+      // to the next person. A failed pass-on is logged and never fails the decline.
+      if (row.pass_on_after) {
+        await passOnTextOffer(supabase, resendApiKey, row.pass_on_after);
+      }
+      return res.status(200).json({ success: true });
+    case 'invalid':
+      return res.status(404).json({ error: 'offer-unavailable' });
+    case 'no_slots':
+      return res.status(409).json({ error: 'no-slots-remaining' });
+    default:
+      // 'error' (outreach row unreadable), or an answer this code does not know.
+      console.error(JSON.stringify({ level: 'error', event: 'text_offer_answer_refused', outcome: row?.outcome ?? null }));
       return res.status(500).json({ error: 'server-error' });
-    }
-    switch (outcome) {
-      case 'accepted':
-        return res.status(200).json({ success: true });
-      case 'not_found':
-      case 'not_contactable':
-        return res.status(404).json({ error: 'not-found' });
-      case 'already_opted_in':
-        return res.status(409).json({ error: 'already-opted-in' });
-      case 'no_offer':
-        return res.status(400).json({ error: 'no-offer-active' });
-      case 'expired':
-        return res.status(410).json({ error: 'offer-expired' });
-      case 'no_slots':
-        return res.status(409).json({ error: 'no-slots-remaining' });
-      default:
-        // outreach_unreadable, or an answer this code does not know.
-        console.error(JSON.stringify({ level: 'error', event: 'text_offer_accept_refused', outcome }));
-        return res.status(500).json({ error: 'server-error' });
-    }
   }
-
-  // action === 'decline'
-  // Decline passes the slot to the next person via cascade — slots_remaining
-  // is NOT decremented here because the slot was never consumed.
-  const outcome = await declineAndPassOn(supabase, resendApiKey, row.id as string, row.created_at as string);
-  if (!outcome.ok) return res.status(500).json({ error: 'server-error' });
-
-  return res.status(200).json({ success: true });
 }

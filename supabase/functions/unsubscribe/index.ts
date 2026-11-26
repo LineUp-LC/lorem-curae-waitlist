@@ -27,7 +27,7 @@
 
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.7.1';
-import { sendTextOfferEmail } from '../_shared/textOfferEmail.ts';
+import { offerNextTextSpot } from '../_shared/textOfferEmail.ts';
 import { greetingHtml } from '../_shared/greeting.ts';
 
 // The real domain (choice A1, Ethan 2026-11-24).
@@ -89,12 +89,11 @@ async function readToken(req: Request): Promise<string> {
 // Unsubscribing also marks the signup Removed through mark_waitlist_removed
 // (migration 20261124194749_add_waitlist_outreach.sql), which clears the phone number
 // and text opt-in and gives back a held text spot (decision 5a). If a spot or an
-// open offer was freed, it is passed to the next person: claim_next_text_offer
-// picks and stamps them (the same database function api/_textOffer.ts uses),
-// and the offer email is sent here.
-//
-// The offer email (sender, subject, body, timeout) has ONE copy, shared with
-// api/_textOffer.ts: ../_shared/textOfferEmail.ts.
+// open offer was freed, it is passed to the next person through
+// offerNextTextSpot (../_shared/textOfferEmail.ts, the one copy shared with
+// api/_textOffer.ts): claim_next_text_offer_coded picks, stamps and gives them
+// an offer code, the offer email is sent, and a failed email undoes the offer
+// (waitlist 27).
 
 // Finishes a half-done unsubscribe: Removed only when the outreach row is not
 // already Removed AND an admin has never undone Removed for this person.
@@ -137,33 +136,11 @@ async function markRemoved(supabase: any, waitlistId: string): Promise<boolean> 
     return true;
   }
 
-  const { data: claimed, error: claimErr } = await supabase.rpc('claim_next_text_offer', { p_after: passOnAfter });
-  if (claimErr) {
-    console.error(JSON.stringify({ level: 'error', event: 'text_offer_claim_failed', error: claimErr.message }));
-    return true;
-  }
-  const next = Array.isArray(claimed) ? claimed[0] : claimed;
-  if (!next?.email) return true;
-
-  // The greeting's first name (#40). claim_next_text_offer returns only the
-  // email, so it is read here by email. A failed read still sends, with
-  // "Hi there,": the claim already stamped this person's offer, and an unsent
-  // offer would strand them. Logged without the name.
-  const { data: nameRow, error: nameErr } = await supabase
-    .from('waitlist')
-    .select('first_name, unsubscribe_token')
-    .eq('email', next.email)
-    .maybeSingle();
-  if (nameErr) {
-    console.error(JSON.stringify({ level: 'error', event: 'text_offer_name_read_failed', error: nameErr.message }));
-  }
-
   // Bounded (the shared send has the timeout): the unsubscribe page waits on
-  // this. A timeout is logged like any other failed send.
-  const sent = await sendTextOfferEmail(resendApiKey, next.email, greetingHtml(nameRow?.first_name), nameRow?.unsubscribe_token ?? null);
-  if (!sent.ok) {
-    console.error(JSON.stringify({ level: 'error', event: 'text_offer_email_failed', status: sent.status, error: sent.error }));
-  }
+  // this. Never throws; a failed claim, email or undo is logged inside.
+  // deno-lint-ignore no-explicit-any
+  const rpc = (fn: string, args: Record<string, unknown>) => supabase.rpc(fn, args) as any;
+  await offerNextTextSpot(rpc, resendApiKey, passOnAfter, greetingHtml);
   return true;
 }
 

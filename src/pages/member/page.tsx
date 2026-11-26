@@ -25,6 +25,48 @@ interface MemberData {
 // Helpers
 // ---------------------------------------------------------------------------
 
+// THE OFFER CODE (waitlist 27). The offer email's link is /member?code=<64 hex>,
+// and /api/text-opt-in accepts or declines by that code alone. It is kept in
+// localStorage so it survives the sign-in step (a signed-out visit goes to
+// /waitlist and comes back through the magic link, often in a new tab), and it
+// is removed from the address bar at once. Cleared after an accept or decline.
+const OFFER_CODE_KEY = 'curae.textOfferCode';
+const OFFER_CODE_RE = /^[0-9a-f]{64}$/;
+
+function takeOfferCode(): string | null {
+  let fromUrl: string | null = null;
+  try {
+    const url = new URL(window.location.href);
+    const raw = url.searchParams.get('code');
+    if (raw !== null) {
+      url.searchParams.delete('code');
+      window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash);
+      const cleaned = raw.trim().toLowerCase();
+      if (OFFER_CODE_RE.test(cleaned)) fromUrl = cleaned;
+    }
+  } catch {
+    // An unreadable address: fall through to a stored code.
+  }
+  try {
+    if (fromUrl) {
+      window.localStorage.setItem(OFFER_CODE_KEY, fromUrl);
+      return fromUrl;
+    }
+    const stored = window.localStorage.getItem(OFFER_CODE_KEY);
+    return stored && OFFER_CODE_RE.test(stored) ? stored : null;
+  } catch {
+    return fromUrl;
+  }
+}
+
+function clearOfferCode() {
+  try {
+    window.localStorage.removeItem(OFFER_CODE_KEY);
+  } catch {
+    // Storage blocked: nothing was kept.
+  }
+}
+
 function hoursRemaining(expiresAt: string): number {
   const ms = new Date(expiresAt).getTime() - Date.now();
   return Math.max(0, Math.floor(ms / 3600000));
@@ -41,8 +83,12 @@ export default function MemberPage() {
   const [phone, setPhone] = useState('');
   const [optInStatus, setOptInStatus] = useState<'idle' | 'submitting' | 'accepted' | 'declined' | 'error'>('idle');
   const [optInError, setOptInError] = useState('');
+  const [offerCode, setOfferCode] = useState<string | null>(null);
 
   useEffect(() => {
+    // First, before any redirect can drop it from the address.
+    setOfferCode(takeOfferCode());
+
     // If Supabase redirected here instead of /auth/callback (Site URL misconfiguration),
     // hand off to the callback page so it can exchange the token and redirect properly.
     if (window.location.hash.includes('access_token')) {
@@ -181,6 +227,7 @@ export default function MemberPage() {
           !data?.textOptInDeclined &&
           optInStatus !== 'accepted' &&
           optInStatus !== 'declined' &&
+          offerCode &&
           data?.textOptInOfferSentAt &&
           data?.textOptInExpiresAt &&
           new Date(data.textOptInExpiresAt) > new Date() && (
@@ -218,19 +265,20 @@ export default function MemberPage() {
                     const r = await fetch('/api/text-opt-in', {
                       method: 'POST',
                       headers: { 'Content-Type': 'application/json' },
-                      body: JSON.stringify({ email: data?.email, phone_number: phone, action: 'accept' }),
+                      body: JSON.stringify({ code: offerCode, phone_number: phone, action: 'accept' }),
                     });
                     if (!r.ok) {
                       const body = await r.json().catch(() => ({})) as { error?: string };
                       setOptInStatus('error');
                       setOptInError(
-                        body.error === 'offer-expired'
-                          ? 'This offer has expired.'
+                        body.error === 'offer-unavailable'
+                          ? "This offer isn't available any more."
                           : body.error === 'no-slots-remaining'
                           ? 'All spots have been claimed.'
                           : 'Something went wrong. Please try again.',
                       );
                     } else {
+                      clearOfferCode();
                       setOptInStatus('accepted');
                     }
                   } catch {
@@ -250,8 +298,9 @@ export default function MemberPage() {
                     await fetch('/api/text-opt-in', {
                       method: 'POST',
                       headers: { 'Content-Type': 'application/json' },
-                      body: JSON.stringify({ email: data?.email, action: 'decline' }),
+                      body: JSON.stringify({ code: offerCode, action: 'decline' }),
                     });
+                    clearOfferCode();
                   } catch {
                     // Ignore errors on decline — still hide the banner
                   }
