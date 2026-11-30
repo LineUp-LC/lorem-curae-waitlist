@@ -242,7 +242,17 @@ interface SchedulerResult {
   byEvent: Record<string, { sent: number; failed: number; skipped: number }>;
 }
 
-serve(async (_req: Request) => {
+serve(async (req: Request) => {
+  // --- Auth: machine-only. The caller must present the service-role key as Bearer. ---
+  const expectedKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
+  const token = req.headers.get('Authorization')?.replace('Bearer ', '') ?? '';
+  if (!expectedKey || !token || token !== expectedKey) {
+    return new Response(JSON.stringify({ error: 'unauthorized' }), {
+      status: 401,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }
+
   try {
     const supabaseUrl = Deno.env.get('SUPABASE_URL') ?? '';
     const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
