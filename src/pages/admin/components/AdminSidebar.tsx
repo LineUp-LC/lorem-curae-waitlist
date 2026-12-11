@@ -12,10 +12,16 @@ interface NavItem {
   badge?: number;
 }
 
+// Which side of the console a group belongs to: the waitlist site, or the Curae app (#925).
+type NavSide = 'waitlist' | 'app';
+
 interface NavGroup {
   label: string;
+  side: NavSide;
   items: NavItem[];
 }
+
+const SIDE_LABEL: Record<NavSide, string> = { waitlist: 'Waitlist side', app: 'App side' };
 
 // ============================================================================
 // Navigation Configuration
@@ -24,6 +30,7 @@ interface NavGroup {
 const navGroups: NavGroup[] = [
   {
     label: 'Overview',
+    side: 'waitlist',
     items: [
       {
         label: 'Dashboard',
@@ -56,6 +63,7 @@ const navGroups: NavGroup[] = [
   },
   {
     label: 'Waitlist',
+    side: 'waitlist',
     items: [
       {
         label: 'Analytics',
@@ -106,6 +114,7 @@ const navGroups: NavGroup[] = [
   },
   {
     label: 'Email',
+    side: 'waitlist',
     items: [
       {
         label: 'Analytics',
@@ -138,6 +147,7 @@ const navGroups: NavGroup[] = [
   },
   {
     label: 'Operations',
+    side: 'waitlist',
     items: [
       {
         label: 'Incidents',
@@ -170,6 +180,7 @@ const navGroups: NavGroup[] = [
   },
   {
     label: 'Configuration',
+    side: 'waitlist',
     items: [
       {
         label: 'Feature Flags',
@@ -187,6 +198,21 @@ const navGroups: NavGroup[] = [
           <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+          </svg>
+        ),
+      },
+    ],
+  },
+  {
+    label: 'Ingredients',
+    side: 'app',
+    items: [
+      {
+        label: 'Irritant reviews',
+        href: '/admin/irritant-reviews',
+        icon: (
+          <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
           </svg>
         ),
       },
@@ -253,6 +279,11 @@ export function AdminSidebar({ isOpen, onClose, signedInEmail }: AdminSidebarPro
         <nav className="flex-1 overflow-y-auto py-4 px-3">
           {navGroups.map((group, groupIdx) => (
             <div key={group.label} className={groupIdx > 0 ? 'mt-6' : ''}>
+              {(groupIdx === 0 || navGroups[groupIdx - 1].side !== group.side) && (
+                <p className={`px-3 mb-3 text-xs font-semibold text-sage-700 dark:text-sage-200 ${groupIdx > 0 ? 'pt-4 border-t border-sage-100 dark:border-sage-700' : ''}`}>
+                  {SIDE_LABEL[group.side]}
+                </p>
+              )}
               <h3 className="px-3 mb-2 text-[10px] font-semibold text-sage-400 dark:text-sage-500 uppercase tracking-wider">
                 {group.label}
               </h3>

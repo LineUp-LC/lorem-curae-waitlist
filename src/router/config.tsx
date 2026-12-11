@@ -34,6 +34,7 @@ const IncidentsPage = lazy(() => import('../pages/admin/incidents/page'));
 const MetricsPage = lazy(() => import('../pages/admin/metrics/page'));
 const NotificationsPage = lazy(() => import('../pages/admin/notifications/page'));
 const TextOptInsPage = lazy(() => import('../pages/admin/text-opt-ins/page'));
+const IrritantReviewsPage = lazy(() => import('../pages/admin/irritant-reviews/page'));
 
 // Waitlist product surfaces
 const Waitlist = lazy(() => import('../pages/preview-of-waitlist-early-access-2025/page'));
@@ -176,6 +177,11 @@ const routes: RouteObject[] = [
       {
         path: 'text-opt-ins',
         element: <TextOptInsPage />,
+      },
+      {
+        // App side (#925): research answers waiting for Ethan.
+        path: 'irritant-reviews',
+        element: <IrritantReviewsPage />,
       },
     ],
   },
