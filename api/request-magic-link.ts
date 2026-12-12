@@ -5,6 +5,7 @@ import {
   FOUNDING_WELCOME_LOGO_URL,
   foundingPositionBlock,
 } from './_emails/foundingWelcome.js';
+import { spotTodayLine } from './_emails/spotToday.js';
 import { checkSendable } from './_outreach.js';
 import { firstForwardedFor, underRequestLimit } from './_rateLimit.js';
 import { greetingHtml } from './_greeting.js';
@@ -73,6 +74,7 @@ interface WaitlistRecord {
   is_founding_member: boolean;
   is_founding_member_creator?: boolean;
   founding_number?: number | null;
+  waitlist_position?: number | null;
   wants_tester_access: boolean;
   unsubscribe_token?: string;
   created_at?: string;
@@ -97,18 +99,6 @@ const SIGN_OFF = `<p>Ethan Jones<br/>Founder, Curae</p>`;
 
 const LOGIN_SUBJECT = "Your Curae sign-in link";
 
-// 1st, 2nd, 3rd, 4th ... and the 11/12/13 exception, which is the whole reason this is
-// a function rather than an inline suffix lookup.
-function ordinal(n: number): string {
-  const rem100 = n % 100;
-  if (rem100 >= 11 && rem100 <= 13) return `${n}th`;
-  switch (n % 10) {
-    case 1: return `${n}st`;
-    case 2: return `${n}nd`;
-    case 3: return `${n}rd`;
-    default: return `${n}th`;
-  }
-}
 
 // Every template opens with <p>{{GREETING}}</p>, filled per send from the saved
 // first name (greetingHtml in api/_greeting.ts), "Hi there," when there is none.
@@ -433,7 +423,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     const { data: waitlist, error: waitlistError } = await supabase
       .from('waitlist')
-      .select('id, first_name, wants_tester_access, is_creator, wave_number, creator_wave_number, is_founding_member, founding_number, unsubscribe_token, unsubscribed_at, created_at')
+      .select('id, first_name, wants_tester_access, is_creator, wave_number, creator_wave_number, is_founding_member, founding_number, waitlist_position, unsubscribe_token, unsubscribed_at, created_at')
       .eq('email', trimmedEmail)
       .maybeSingle();
 
@@ -566,34 +556,22 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     // -------------------------------------------------------------------------
     console.log(`[request-magic-link] Sending email for role: ${role}...`);
 
-    // THE FOUNDING EMAIL PRINTS THE STORED founding_number (waitlist #43), the same
-    // number the success screen, member page and admin show. It is stamped once at
-    // signup and never counted here. A missing number prints the rank-free paragraph.
-    //
-    // The NON-founding line ("You're Nth on the list") is still a count of rows that
-    // joined earlier, not waitlist_position: that column is MAX + 1 at insert with a
-    // permanent gap wherever a row was deleted, so it is an ID, not a rank. A failed
-    // count sends no position line rather than a wrong one.
+    // BOTH LINES PRINT A STORED NUMBER, never a count (one spot number, Dec 12 2026).
+    // The founding email prints founding_number; the other email prints
+    // waitlist_position. The database keeps both 1..N with no gaps, the same number
+    // for the first MAX_FOUNDING_MEMBERS people, and moves people down when someone
+    // ahead leaves, so the emails say "today". A missing number prints the rank-free
+    // paragraph (founding) or nothing (non-founding). The old non-founding line
+    // counted earlier rows, Removed people included, so it could disagree with the
+    // member page.
     const isFoundingWelcome = templateKey === 'founding_member_signup';
     let positionBlock = isFoundingWelcome ? foundingPositionBlock(null) : '';
     if (type === 'signup' && isFoundingWelcome) {
       positionBlock = foundingPositionBlock(
         typeof waitlist?.founding_number === 'number' ? waitlist.founding_number : null,
       );
-    } else if (type === 'signup' && waitlist?.created_at) {
-      const { count: priorCount, error: rankErr } = await supabase
-        .from('waitlist')
-        .select('id', { count: 'exact', head: true })
-        .lt('created_at', waitlist.created_at as string);
-      if (rankErr) {
-        console.warn(JSON.stringify({
-          level: 'warn',
-          event: 'signup_rank_count_failed',
-          error: rankErr.message,
-        }));
-      } else if (priorCount !== null) {
-        positionBlock = `<p>You\u2019re <strong>${ordinal(priorCount + 1)}</strong> on the list.</p>`;
-      }
+    } else if (type === 'signup') {
+      positionBlock = spotTodayLine(waitlist?.waitlist_position);
     }
 
     // GREETING IS FILLED LAST. The name is typed by the person, so a name written

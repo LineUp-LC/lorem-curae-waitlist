@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { supabase } from '../../lib/supabase';
 import { TEXT_OFFERS_ENABLED } from '../../../supabase/functions/_shared/textOffers';
+import { MAX_FOUNDING_MEMBERS } from '../../lib/foundingMembers';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -16,6 +17,9 @@ interface MemberData {
   waveNumber: number | null;
   isFoundingMember: boolean;
   foundingNumber: number | null;
+  // The person's stored waitlist_position: their spot today (one spot number, Dec 12
+  // 2026). The same number as foundingNumber for the first MAX_FOUNDING_MEMBERS.
+  spot: number | null;
   textOptIn: boolean;
   textOptInDeclined: boolean;
   textOptInOfferSentAt: string | null;
@@ -71,7 +75,7 @@ export default function MemberPage() {
       ] = await Promise.all([
         supabase
           .from('waitlist')
-          .select('id, wave_number, is_founding_member, founding_number, text_opt_in, text_opt_in_declined, text_opt_in_offer_sent_at, text_opt_in_expires_at')
+          .select('id, wave_number, is_founding_member, founding_number, waitlist_position, text_opt_in, text_opt_in_declined, text_opt_in_offer_sent_at, text_opt_in_expires_at')
           .eq('email', email)
           .maybeSingle(),
         supabase.from('founding_member_slots').select('slots_remaining').single(),
@@ -100,6 +104,10 @@ export default function MemberPage() {
         // same number the signup screen and welcome email show. Never counted here.
         foundingNumber: (() => {
           const n = (row as { founding_number?: number | null }).founding_number;
+          return typeof n === 'number' && Number.isInteger(n) && n > 0 ? n : null;
+        })(),
+        spot: (() => {
+          const n = (row as { waitlist_position?: number | null }).waitlist_position;
           return typeof n === 'number' && Number.isInteger(n) && n > 0 ? n : null;
         })(),
         textOptIn: (row as { text_opt_in?: boolean }).text_opt_in ?? false,
@@ -192,10 +200,10 @@ export default function MemberPage() {
               Personal texts from Ethan
             </p>
             <p className="text-sage-800 text-sm mb-4">
-              {/* The 100 here is the TEXT pool (text_opt_in_config.slots_remaining), not the
-                  founding cap. They are coincidentally equal since 2026-09-18. The founding
-                  number on this page is `data.slotsRemaining`, from founding_member_slots. */}
-              You're one of our first 100 founding members. Drop your number and I'll text you directly.
+              {/* "first N founding members" is the founding cap, from the one code constant
+                  (Dec 12 2026: 500). The TEXT pool (text_opt_in_config.slots_remaining, 100)
+                  is separate and is not named here. */}
+              You're one of our first {MAX_FOUNDING_MEMBERS} founding members. Drop your number and I'll text you directly.
             </p>
             <div className="space-y-2">
               <input
@@ -279,17 +287,18 @@ export default function MemberPage() {
           <p className="text-sage-900 text-sm break-all">{data?.email}</p>
         </div>
 
-        {/* Spot number: founders only, and only their stored founding number
-            (waitlist #43). Non-founders get no block (#45, pick A): the browser
-            can read only its own row, so an earlier-signups count would always
-            be 0 and read #1. A founder with no stored number gets no block. */}
-        {data?.isFoundingMember && data.foundingNumber !== null && (
+        {/* Spot number: everyone's stored waitlist_position, read from their own
+            row and never counted here (#45: the browser can read only its own row).
+            Since Dec 12 2026 it is 1..N with no gaps and is the founding number for
+            the first MAX_FOUNDING_MEMBERS; it moves down when someone ahead leaves,
+            so the page always shows today's number. No stored number, no block. */}
+        {data?.spot != null && (
           <div className="border-b border-sage-100 pb-8 mb-8">
             <p className="text-sage-500 text-xs font-medium uppercase tracking-widest mb-3">
-              Your spot
+              Your spot today
             </p>
             <p className="font-serif text-5xl text-sage-900 leading-none">
-              #{data.foundingNumber}
+              #{data.spot}
             </p>
           </div>
         )}

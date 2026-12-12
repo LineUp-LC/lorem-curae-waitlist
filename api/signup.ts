@@ -132,11 +132,13 @@ export async function handleSignup(req: VercelRequest, res: VercelResponse, make
     // -------------------------------------------------------------------------
     // STEP: Check founding member caps (separate pools)
     // -------------------------------------------------------------------------
-    // The GENERAL founding decision is not made here any more (waitlist #43). The
-    // assign_founding_number() BEFORE INSERT trigger makes it and stamps
-    // founding_number in one locked step (migration 20261125024242_founding_number.sql),
-    // so two signups at once cannot both take the 100th spot. This handler reads the
-    // result back from the inserted row. Only the creator pool is still checked here.
+    // The GENERAL founding decision is not made here (waitlist #43). The
+    // assign_founding_number() BEFORE INSERT trigger gives the new person the next
+    // spot (waitlist_position) and, for the first MAX_FOUNDING_MEMBERS, the same
+    // founding_number, in one locked step (one spot number, migration
+    // 20261212230000_one_spot_number.sql), so two signups at once never share a
+    // number. This handler reads the result back from the inserted row. Creators join
+    // the same line; only the separate creator badge pool is still checked here.
     const MAX_TESTER_CREATORS = 10;
     const MAX_TESTER_CONSUMERS = 20;
 
@@ -259,8 +261,8 @@ export async function handleSignup(req: VercelRequest, res: VercelResponse, make
 
     // -------------------------------------------------------------------------
     // STEP: Text opt-in offer for first 100 signups
-    // THE 100 BELOW IS THE TEXT POOL, NOT THE FOUNDING CAP. They are unrelated and
-    // coincidentally equal since 2026-09-18, when the founding cap moved 1000 -> 100.
+    // THE 100 BELOW IS THE TEXT POOL, NOT THE FOUNDING CAP. They are unrelated; they
+    // were both 100 from 2026-09-18 until the founding cap moved to 500 on Dec 12 2026.
     // This one is text_opt_in_config.slots_remaining: a mutable counter, decremented on
     // accept, that cascades to the next person when someone declines. The founding cap is
     // MAX_FOUNDING_MEMBERS (src/lib/foundingMembers.ts) and the founding_member_slots view.

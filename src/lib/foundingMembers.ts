@@ -9,16 +9,21 @@
 // same value the signup path ENFORCES -- a displayed cap cannot drift from the
 // enforced one if it is the enforced one.
 //
-// NOT THE SAME 100 as the text-opt-in pool. `text_opt_in_config.slots_remaining` is a
-// separate, mutable counter for the personal-text offer, and it happens to also be 100
-// today. They are unrelated pools and must not be merged. See the comments at
+// NOT THE SAME NUMBER as the text-opt-in pool. `text_opt_in_config.slots_remaining` is a
+// separate, mutable counter for the personal-text offer (100). The two were both 100
+// until Dec 12 2026. They are unrelated pools and must not be merged. See the comments at
 // `api/text-opt-in.ts`, `api/signup.ts` and `pages/member/page.tsx`.
 //
-// THE DATABASE HOLDS THIS NUMBER TOO, and that is the copy the public counter reads:
-// the `founding_member_slots` view hardcodes it three times (migration
-// 20260918_founding_slots_cap_100.sql). A view cannot import a TypeScript constant, so
-// these two are a SYNC PAIR -- change one and change the other in the same commit.
-export const MAX_FOUNDING_MEMBERS = 100;
+// THE DATABASE HOLDS THIS NUMBER TOO, once: public.founding_member_cap() (migration
+// 20261212230000_one_spot_number.sql). The spot-number rule and the public counter view
+// (founding_member_slots) both call it. A database function cannot import a TypeScript
+// constant, so the two are a SYNC PAIR, and tests/foundingCap.test.ts fails when they
+// differ. Change both in the same commit.
+//
+// 500 since Dec 12 2026 (Ethan: "max founding members will be 500 ... people will still be
+// able to sign up for waitlist after 500 they just wont be founding members"). Founding
+// number and spot are the same number for the first 500 (one rule, in the database).
+export const MAX_FOUNDING_MEMBERS = 500;
 
 // The creator pool is SEPARATE from the general pool and is counted against its own
 // column (`is_founding_member_creator`). It is not a subset of MAX_FOUNDING_MEMBERS.
