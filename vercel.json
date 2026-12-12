@@ -33,6 +33,10 @@
       "destination": "/api/admin?action=:action"
     },
     {
+      "source": "/go/:path*",
+      "destination": "/api/go?path=:path*"
+    },
+    {
       "source": "/((?!api(?:/|$)).*)",
       "destination": "/"
     }

@@ -19,12 +19,26 @@ export function firstForwardedFor(req: VercelRequest): string | null {
   return first ? first : null;
 }
 
-export async function underRequestLimit(supabase: SupabaseClient, kind: 'email' | 'ip', raw: string): Promise<boolean> {
-  const keyHash = createHash('sha256').update(`${kind}:${raw}`).digest('hex');
+// opts.keyPrefix gives a caller its own counter: the key becomes "<prefix>:<kind>:<raw>",
+// a different hash, so it never shares a bucket with signups or magic links (api/go.ts
+// uses "tap"). Same limit number per kind (set in the database). With no opts, the key
+// and the 3 s timeout are exactly what they were, so signups and magic links are unchanged.
+export function requestLimitKeyHash(kind: 'email' | 'ip', raw: string, keyPrefix?: string): string {
+  const key = keyPrefix ? `${keyPrefix}:${kind}:${raw}` : `${kind}:${raw}`;
+  return createHash('sha256').update(key).digest('hex');
+}
+
+export async function underRequestLimit(
+  supabase: SupabaseClient,
+  kind: 'email' | 'ip',
+  raw: string,
+  opts: { keyPrefix?: string; timeoutMs?: number } = {},
+): Promise<boolean> {
+  const keyHash = requestLimitKeyHash(kind, raw, opts.keyPrefix);
   try {
     const { data, error } = await supabase
       .rpc('hit_request_limit', { p_kind: kind, p_key_hash: keyHash })
-      .abortSignal(AbortSignal.timeout(REQUEST_LIMIT_TIMEOUT_MS));
+      .abortSignal(AbortSignal.timeout(opts.timeoutMs ?? REQUEST_LIMIT_TIMEOUT_MS));
     if (error || typeof data !== 'boolean') {
       console.error(JSON.stringify({ level: 'error', event: 'request_limit_unavailable', kind, error: error?.message ?? 'bad_reply' }));
       return true;
