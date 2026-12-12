@@ -1,18 +1,18 @@
 // Channel links: /go/<channel> counts one tap and forwards; the signup keeps the channel.
 // A fake supabase client only; this never touches a live database.
 // Run: npx jiti tests/channelLinks.test.ts
-import { createHash } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { handleGo, TAP_LIMIT_TIMEOUT_MS, TAP_SAVE_TIMEOUT_MS } from '../api/go.ts';
 import { handleSignup } from '../api/signup.ts';
-import { CHANNELS, CREATOR_NAME_RE, parseGoPath } from '../api/_channels.ts';
-import { requestLimitKeyHash } from '../api/_rateLimit.ts';
+import { CHANNELS, CREATOR_NAME_RE, TAP_LIMIT_PER_WINDOW, parseGoPath } from '../api/_channels.ts';
+import { requestLimitKeyHash, underRequestLimit } from '../api/_rateLimit.ts';
 
 delete process.env.RESEND_API_KEY; // no email can be sent from a test
 process.env.SUPABASE_URL = 'http://fake.invalid';
-process.env.SUPABASE_SERVICE_ROLE_KEY = 'fake';
+process.env.SUPABASE_SERVICE_ROLE_KEY = 'test-secret-9f3c2a';
 const errors: string[] = [];
 console.error = (...a: unknown[]) => { errors.push(a.map(String).join(' ')); };
 console.log = () => {};
@@ -86,16 +86,26 @@ function fakeRes() {
   return { res: res as unknown as VercelResponse, out };
 }
 
-function goReq(path: unknown, headers: Record<string, string> = { 'x-forwarded-for': '1.2.3.4' }) {
-  return { method: 'GET', query: path === undefined ? {} : { path }, headers } as unknown as VercelRequest;
+// A real phone browser, so a test tap is a countable visit unless it says otherwise.
+const PHONE_UA = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.6478.122 Mobile Safari/537.36';
+
+function goReq(path: unknown, headers: Record<string, string> = { 'x-forwarded-for': '1.2.3.4', 'user-agent': PHONE_UA }, method = 'GET') {
+  return { method, query: path === undefined ? {} : { path }, headers } as unknown as VercelRequest;
 }
 
-async function tap(path: unknown, opts: FakeOpts = {}, headers?: Record<string, string>) {
+// Runs a tap the way Vercel does: the 302 is sent first and the count is handed to
+// waitUntil (captured here). replyMs is when handleGo returned with the 302 set;
+// ms is when the background count finished too.
+async function tap(path: unknown, opts: FakeOpts = {}, headers?: Record<string, string>, method = 'GET') {
   const db = fakeTapDb(opts);
   const { res, out } = fakeRes();
+  const deferred: Promise<unknown>[] = [];
   const t0 = Date.now();
-  await handleGo(goReq(path, headers), res, () => db.client);
-  return { ...db, out, ms: Date.now() - t0 };
+  await handleGo(goReq(path, headers, method), res, () => db.client, (w) => { deferred.push(w); });
+  const replyMs = Date.now() - t0;
+  const statusAtReply = out.status;
+  await Promise.all(deferred);
+  return { ...db, out, ms: Date.now() - t0, replyMs, statusAtReply, deferredCount: deferred.length };
 }
 
 // ---------------------------------------------------------------------------
@@ -139,6 +149,27 @@ for (const save of ['error', 'throw'] as const) {
   check(`limiter and save both hang: about 2 s at worst (${worst} ms)`, r.ms < worst + 400, r.ms);
 }
 {
+  // Forward first: the 302 is already set when handleGo returns, while the save hangs.
+  const r = await tap('tiktok', { limit: 'hang', save: 'hang' });
+  check('forward first: 302 set before the count finishes', r.statusAtReply === 302 && r.out.headers.location === '/?src=tiktok', r.out);
+  check('forward first: handleGo returns at once (< 100 ms) with limiter and save hanging', r.replyMs < 100, r.replyMs);
+  check('forward first: the count went to waitUntil', r.deferredCount === 1, r.deferredCount);
+  check('forward first: background count still capped', r.ms < TAP_LIMIT_TIMEOUT_MS + TAP_SAVE_TIMEOUT_MS + 400, r.ms);
+}
+{
+  // No waitUntil (off Vercel): the count runs first and the 302 follows, as before.
+  const db = fakeTapDb({ save: 'hang' });
+  const { res, out } = fakeRes();
+  const t0 = Date.now();
+  await handleGo(goReq('tiktok'), res, () => db.client, null);
+  const ms = Date.now() - t0;
+  check('no waitUntil: count first, then 302', out.status === 302 && ms >= TAP_SAVE_TIMEOUT_MS - 50 && ms < TAP_SAVE_TIMEOUT_MS + 400, { status: out.status, ms });
+  const db2 = fakeTapDb();
+  const r2 = fakeRes();
+  await handleGo(goReq('reddit'), r2.res, () => db2.client, null);
+  check('no waitUntil: row saved before the 302', db2.rows.length === 1 && r2.out.status === 302, db2.rows);
+}
+{
   const r = await tap('instagram', { limit: 'error' });
   check('limiter error: fails open, saves, forwards', r.out.status === 302 && r.rows.length === 1, r);
 }
@@ -157,14 +188,50 @@ for (const save of ['error', 'throw'] as const) {
 // 4. Taps have their own counter; the signup key is unchanged
 // ---------------------------------------------------------------------------
 {
+  const secret = process.env.SUPABASE_SERVICE_ROLE_KEY as string;
   const r = await tap('tiktok');
   const sent = r.rpcCalls[0]?.args.p_key_hash;
-  const signupKey = createHash('sha256').update('ip:1.2.3.4').digest('hex');
-  check('signup key unchanged (no prefix)', requestLimitKeyHash('ip', '1.2.3.4') === signupKey);
-  check('tap key is "tap:ip:<address>"', sent === createHash('sha256').update('tap:ip:1.2.3.4').digest('hex'), sent);
+  const signupKey = requestLimitKeyHash('ip', '1.2.3.4');
+  // Keyed hash: never the plain sha256 that could be turned back into an address.
+  check('signup key is not plain sha256', signupKey !== createHash('sha256').update('ip:1.2.3.4').digest('hex'));
+  check('signup key is HMAC-SHA256 keyed by the server secret', signupKey === createHmac('sha256', secret).update('ip:1.2.3.4').digest('hex'));
+  check('same address gives the same key', requestLimitKeyHash('ip', '1.2.3.4') === signupKey);
+  check('another secret gives another key', requestLimitKeyHash('ip', '1.2.3.4', undefined, 'other') !== signupKey);
+  check('tap key is HMAC of "tap:ip:<address>"', sent === createHmac('sha256', secret).update('tap:ip:1.2.3.4').digest('hex'), sent);
+  check('tap key is not plain sha256', sent !== createHash('sha256').update('tap:ip:1.2.3.4').digest('hex'));
   check('tap key never equals the signup key', sent !== signupKey);
-  const none = await tap('tiktok', {}, {});
+  check(`tap sends its own limit (${TAP_LIMIT_PER_WINDOW})`, TAP_LIMIT_PER_WINDOW === 300 && r.rpcCalls[0]?.args.p_limit === 300, r.rpcCalls[0]?.args);
+  const none = await tap('tiktok', {}, { 'user-agent': PHONE_UA });
   check('no address: no limiter call, still counted', none.rpcCalls.length === 0 && none.rows.length === 1, none);
+
+  // Signups and magic links: the same keyed rule, and still exactly two arguments.
+  const calls: Record<string, unknown>[] = [];
+  const fake = {
+    rpc(_fn: string, args: Record<string, unknown>) {
+      calls.push(args);
+      return { abortSignal: () => Promise.resolve({ data: true, error: null }) };
+    },
+  } as unknown as SupabaseClient;
+  await underRequestLimit(fake, 'ip', '1.2.3.4');
+  await underRequestLimit(fake, 'email', 'a@b.co');
+  check('signup call sends only p_kind and p_key_hash', JSON.stringify(Object.keys(calls[0]).sort()) === '["p_key_hash","p_kind"]', calls[0]);
+  check('signup call uses the keyed hash', calls[0].p_key_hash === signupKey, calls[0]);
+  check('email key is keyed too', calls[1].p_key_hash === createHmac('sha256', secret).update('email:a@b.co').digest('hex'), calls[1]);
+
+  // A missing secret fails open, and the secret never reaches a log line.
+  errors.length = 0;
+  const saved = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const openWithoutSecret = await underRequestLimit(fake, 'ip', '1.2.3.4');
+  process.env.SUPABASE_SERVICE_ROLE_KEY = saved;
+  check('missing secret: fails open and logs', openWithoutSecret === true && errors.some((e) => e.includes('request_limit_unavailable')), errors);
+  const failing = {
+    rpc() { return { abortSignal: () => Promise.resolve({ data: null, error: { message: 'boom' } }) }; },
+  } as unknown as SupabaseClient;
+  await underRequestLimit(failing, 'ip', '1.2.3.4');
+  await tap('tiktok', { limit: 'error', save: 'error' });
+  check('secret never logged', errors.length > 0 && !errors.some((e) => e.includes(secret)), errors);
+  check('address never logged', !errors.some((e) => e.includes('1.2.3.4')), errors);
 }
 
 // ---------------------------------------------------------------------------
@@ -316,6 +383,20 @@ const previewAgents: Record<string, string> = {
   'generic crawler': 'AcmeCrawler 1.0',
   'generic spider': 'Baiduspider/2.0',
   'generic preview': 'LinkPreviewService/1.0',
+  'Pinterest fetcher': 'Pinterest/0.2 (+http://www.pinterest.com/bot.html)',
+  Mastodon: 'http.rb/5.1.1 (Mastodon/4.2.10; +https://mastodon.social/)',
+  'Bluesky Cardyb': 'Mozilla/5.0 (compatible; Bluesky Cardyb/1.1; +mailto:support@bsky.app)',
+  Iframely: 'Iframely/1.3.1 (+https://iframely.com/docs/about)',
+  Viber: 'Viber/20.0 CFNetwork/1410.0.3 Darwin/22.6.0',
+  'Yahoo! Slurp': 'Mozilla/5.0 (compatible; Yahoo! Slurp; http://help.yahoo.com/help/us/ysearch/slurp)',
+  curl: 'curl/8.4.0',
+  Wget: 'Wget/1.21.4',
+  'python-requests': 'python-requests/2.31.0',
+  'Go-http-client': 'Go-http-client/1.1',
+  'node-fetch': 'node-fetch/1.0 (+https://github.com/bitinn/node-fetch)',
+  axios: 'axios/1.6.0',
+  HeadlessChrome: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/120.0.0.0 Safari/537.36',
+  'blank agent': '   ',
 };
 for (const [name, ua] of Object.entries(previewAgents)) {
   errors.length = 0;
@@ -330,6 +411,8 @@ const peopleAgents: Record<string, string> = {
   'Android Chrome': 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.6478.122 Mobile Safari/537.36',
   'TikTok in-app': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 musical_ly_35.1.0 JsSdk/2.0 NetType/WIFI Channel/App Store ByteLocale/en Region/US ByteFullLocale/en WKWebView/1 BytedanceWebview/d8a21c6',
   'Instagram in-app': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Instagram 337.0.3.23.54 (iPhone15,2; iOS 17_5; en_US; en; scale=3.00; 1179x2556; 614231253)',
+  'Pinterest iOS in-app': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 [Pinterest/iOS]',
+  'Pinterest Android in-app': 'Mozilla/5.0 (Linux; Android 14; Pixel 7 Build/AP2A; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/126.0 Mobile Safari/537.36 [Pinterest/Android]',
   'Android with a CUBOT phone': 'Mozilla/5.0 (Linux; Android 12; CUBOT X50 Build/SP1A) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
 };
 for (const [name, ua] of Object.entries(peopleAgents)) {
@@ -343,6 +426,24 @@ for (const [name, ua] of Object.entries(peopleAgents)) {
   check(`${name}: 302`, r.out.status === 302 && r.out.headers.location === '/?src=creators', r.out);
   const failed = await tap('tiktok', { save: 'error' }, { 'user-agent': ua });
   check(`${name}: a failed save does not log the agent`, failed.out.status === 302 && !errors.some((e) => e.includes(ua.slice(0, 20))), errors);
+}
+
+// ---------------------------------------------------------------------------
+// 11. Only a person's GET counts: no agent, or any other method, forwards with no row
+// ---------------------------------------------------------------------------
+{
+  const r = await tap('tiktok', {}, { 'x-forwarded-for': '1.2.3.4' });
+  check('missing agent: same 302', r.out.status === 302 && r.out.headers.location === '/?src=tiktok', r.out);
+  check('missing agent: no row, no limiter call', r.rows.length === 0 && r.rpcCalls.length === 0, r);
+}
+for (const method of ['HEAD', 'POST', 'OPTIONS', 'PUT', 'DELETE']) {
+  const r = await tap('tiktok', {}, undefined, method);
+  check(`${method}: same 302`, r.out.status === 302 && r.out.headers.location === '/?src=tiktok', r.out);
+  check(`${method}: no row, no limiter call, nothing deferred`, r.rows.length === 0 && r.rpcCalls.length === 0 && r.deferredCount === 0, r);
+}
+{
+  const r = await tap('tiktok', {}, undefined, 'get');
+  check('lowercase get still counts', r.rows.length === 1, r.rows);
 }
 
 clearInterval(keepAlive);

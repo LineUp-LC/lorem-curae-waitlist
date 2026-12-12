@@ -12,6 +12,13 @@ export const CHANNELS = ['tiktok', 'instagram', 'reddit', 'producthunt', 'creato
 export type KnownChannel = (typeof CHANNELS)[number];
 export type Channel = KnownChannel | 'unknown';
 
+/**
+ * Taps per address per 10-minute window (the database's window). Its own number,
+ * well above signups' 30, so a shared phone network does not undercount a busy
+ * moment. Sent to public.hit_request_limit as p_limit (api/go.ts).
+ */
+export const TAP_LIMIT_PER_WINDOW = 300;
+
 /** One creator's short name: lowercase letters, digits, hyphen, 1 to 30 characters. */
 export const CREATOR_NAME_RE = /^[a-z0-9-]{1,30}$/;
 
@@ -71,20 +78,43 @@ export function channelForSignup(src: unknown): Channel | null {
  * no row. The User-Agent is read only to decide this and is never stored or logged.
  * Named agents match anywhere in the header, ignoring case.
  */
+// Not "Pinterest/": Pinterest's in-app browser sends "[Pinterest/iOS]" and
+// "[Pinterest/Android]" for real people. Its fetcher ("Pinterest/0.2 (+...bot.html)")
+// is still caught by "bot/" in the generic words below.
 export const LINK_PREVIEW_AGENTS = [
   'facebookexternalhit', 'Facebot', 'Twitterbot', 'Slackbot', 'Slack-ImgProxy', 'Discordbot',
-  'WhatsApp', 'TelegramBot', 'LinkedInBot', 'Applebot', 'AppleNewsBot', 'Pinterestbot', 'Pinterest/',
+  'WhatsApp', 'TelegramBot', 'LinkedInBot', 'Applebot', 'AppleNewsBot', 'Pinterestbot',
   'redditbot', 'SkypeUriPreview', 'Googlebot', 'bingbot', 'Embedly',
+  'Mastodon/', 'Cardyb', 'Iframely', 'Yahoo! Slurp',
 ] as const;
 
 // The generic words. "bot" must stand alone or end a product name ("SomeBot/1.0"),
 // so a phone model such as "CUBOT X30" in a normal Android header is not caught.
 const GENERIC_PREVIEW_RE = /\bbot\b|bot\/|crawler|spider|preview/i;
 
+// Fetchers and scripts that name themselves at the START of the header (Viber's
+// link fetcher, command-line tools, code libraries), plus a headless browser.
+// Anchored so an in-app browser that only mentions one of these later is not caught.
+const SCRIPT_AGENT_RE = /^(viber|curl|wget|python-requests|go-http-client|node-fetch|axios)\b/i;
+const HEADLESS_RE = /HeadlessChrome/i;
+
 export function isLinkPreviewAgent(userAgent: string | undefined): boolean {
   if (!userAgent) return false;
   const ua = userAgent.toLowerCase();
   return LINK_PREVIEW_AGENTS.some((name) => ua.includes(name.toLowerCase())) || GENERIC_PREVIEW_RE.test(userAgent);
+}
+
+/**
+ * True only for a visit a person made: a GET, with a User-Agent that is not a
+ * link preview, crawler, script or headless browser. An empty or missing agent
+ * is not a person. Everything else is forwarded the same way with no row and no
+ * limiter call. The agent is read only here and is never stored or logged.
+ */
+export function isCountableTap(method: string | undefined, userAgent: string | undefined): boolean {
+  if ((method ?? '').toUpperCase() !== 'GET') return false;
+  const ua = (userAgent ?? '').trim();
+  if (!ua) return false;
+  return !isLinkPreviewAgent(ua) && !SCRIPT_AGENT_RE.test(ua) && !HEADLESS_RE.test(ua);
 }
 
 /** The 302 target for a tap on this channel. */
