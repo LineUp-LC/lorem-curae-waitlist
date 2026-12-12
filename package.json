@@ -1,6 +1,7 @@
 {
   "dependencies": {
     "@supabase/supabase-js": "2.57.4",
+    "@vercel/functions": "^4.0.0",
     "html2canvas": "^1.4.1",
     "i18next": "25.4.1",
     "i18next-browser-languagedetector": "^8.2.0",
@@ -37,7 +38,7 @@
     "dev": "vite",
     "lint": "eslint src --ext ts,tsx --report-unused-disable-directives --max-warnings 0",
     "preview": "vite preview",
-    "test": "jiti tests/waitlistPastThousand.test.ts",
+    "test": "jiti tests/waitlistPastThousand.test.ts && jiti tests/channelLinks.test.ts",
     "type-check": "tsc --noEmit -p tsconfig.app.json && tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p api/tsconfig.json"
   },
   "type": "module",

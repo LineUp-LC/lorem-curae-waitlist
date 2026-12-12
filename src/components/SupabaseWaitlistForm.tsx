@@ -1,4 +1,4 @@
-import { useState, type FormEvent, type ChangeEvent } from 'react';
+import { useEffect, useState, type FormEvent, type ChangeEvent } from 'react';
 
 // Required first name (waitlist #40). The form checks only that it is not blank.
 // The full check (length, characters) is validateFirstName in api/_greeting.ts,
@@ -6,6 +6,27 @@ import { useState, type FormEvent, type ChangeEvent } from 'react';
 // not import from api/ (a dev server serves that path as routes), so this wording
 // is a SYNC PAIR with FIRST_NAME_ERRORS.blank there.
 const FIRST_NAME_BLANK_ERROR = 'Please enter your first name.';
+
+// Channel link (api/go.ts forwards here with ?src=<channel>). The page keeps it for
+// the visit in sessionStorage and sends it with the signup. It is NOT checked here:
+// api/signup.ts checks it against the one allowed list (api/_channels.ts) and
+// stores 'unknown' for anything else. Capped in length only so storage stays small.
+const CHANNEL_SRC_KEY = 'curae_channel_src';
+const CHANNEL_SRC_MAX = 64;
+
+function readChannelSrc(): string | undefined {
+  try {
+    const fromUrl = new URLSearchParams(window.location.search).get('src');
+    if (fromUrl) {
+      const value = fromUrl.slice(0, CHANNEL_SRC_MAX);
+      window.sessionStorage.setItem(CHANNEL_SRC_KEY, value);
+      return value;
+    }
+    return window.sessionStorage.getItem(CHANNEL_SRC_KEY) ?? undefined;
+  } catch {
+    return undefined; // storage blocked: the signup goes through with no channel
+  }
+}
 
 type WaitlistSegment = 'regular' | 'creator';
 
@@ -35,6 +56,11 @@ export default function SupabaseWaitlistForm({
     status: 'idle',
     errorMessage: '',
   });
+
+  // Keep ?src from the moment the page opens, before the address bar can change.
+  useEffect(() => {
+    readChannelSrc();
+  }, []);
 
   const validateEmail = (email: string): boolean => {
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -101,6 +127,7 @@ export default function SupabaseWaitlistForm({
           segment,
           wants_tester_access: formState.betaTesterInterest,
           is_creator: segment === 'creator',
+          src: readChannelSrc(),
         }),
       });
 

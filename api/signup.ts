@@ -1,17 +1,33 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { createClient } from '@supabase/supabase-js';
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { MAX_FOUNDING_MEMBER_CREATORS } from '../src/lib/foundingMembers.js';
 import { NOT_REMOVED_VIEW } from './_outreach.js';
 import { firstForwardedFor, underRequestLimit } from './_rateLimit.js';
 import { greetingHtml, validateFirstName } from './_greeting.js';
 import { sendTextOfferEmail } from '../supabase/functions/_shared/textOfferEmail.js';
 import { TEXT_OFFERS_ENABLED } from '../supabase/functions/_shared/textOffers.js';
+import { channelForSignup } from './_channels.js';
 
 // ----------------------------------------------------------------------------
 // API HANDLER - Waitlist Signup
 // ----------------------------------------------------------------------------
 
-export default async function handler(req: VercelRequest, res: VercelResponse) {
+type MakeClient = (url: string, key: string) => SupabaseClient;
+
+const defaultClient: MakeClient = (url, key) =>
+  createClient(url, key, {
+    auth: {
+      autoRefreshToken: false,
+      persistSession: false,
+    },
+  });
+
+export default function handler(req: VercelRequest, res: VercelResponse) {
+  return handleSignup(req, res);
+}
+
+// makeClient is swapped only by tests/channelLinks.test.ts (a fake database).
+export async function handleSignup(req: VercelRequest, res: VercelResponse, makeClient: MakeClient = defaultClient) {
   try {
     // -------------------------------------------------------------------------
     // STEP: Validate request method
@@ -41,7 +57,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     // C13 (2026-09-26): creator signups are closed. Curae has no creator product (apps/mobile/PRODUCT.md),
     // so an `is_creator` in the request body is ignored and every signup is a consumer signup. The
     // column and the admin checkbox stay; they no longer change a role or an email.
-    const { email, segment, wants_tester_access, first_name } = req.body || {};
+    const { email, segment, wants_tester_access, first_name, src } = req.body || {};
 
     // Required first name (waitlist #40). The same check, and the same wording, as
     // the form (validateFirstName in api/_greeting.ts). Refused below, once the
@@ -63,12 +79,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     // -------------------------------------------------------------------------
     // STEP: Create Supabase admin client
     // -------------------------------------------------------------------------
-    const supabase = createClient(supabaseUrl, serviceRoleKey, {
-      auth: {
-        autoRefreshToken: false,
-        persistSession: false,
-      },
-    });
+    const supabase = makeClient(supabaseUrl, serviceRoleKey);
 
     // -------------------------------------------------------------------------
     // STEP: Request limit, network key (before any read or write)
@@ -181,6 +192,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       segment: segment || 'regular',
       wants_tester_access: testerCapReached ? false : (wants_tester_access || false),
       is_creator: isCreator,
+      // The channel link the person came through (api/go.ts -> ?src -> the form).
+      // Checked against the one list in api/_channels.ts: on it = stored, anything
+      // else sent = 'unknown', no src = null. Never the raw client value.
+      channel: channelForSignup(src),
     };
 
     // Auto-assign founding status based on creator type and cap availability
