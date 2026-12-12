@@ -289,6 +289,62 @@ for (const [label, src, include] of [['absent', undefined, false], ['null', null
   check('creator CHECK uses the same rule', sql.includes(`creator ~ '${CREATOR_NAME_RE.source}'`));
 }
 
+// ---------------------------------------------------------------------------
+// 10. Link previews and crawlers forward but are never counted
+// ---------------------------------------------------------------------------
+const previewAgents: Record<string, string> = {
+  facebookexternalhit: 'facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)',
+  Facebot: 'Facebot',
+  Twitterbot: 'Twitterbot/1.0',
+  Slackbot: 'Slackbot-LinkExpanding 1.0 (+https://api.slack.com/robots)',
+  'Slack-ImgProxy': 'Slack-ImgProxy (+https://api.slack.com/robots)',
+  Discordbot: 'Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)',
+  WhatsApp: 'WhatsApp/2.23.20.0 A',
+  TelegramBot: 'TelegramBot (like TwitterBot)',
+  LinkedInBot: 'LinkedInBot/1.0 (compatible; Mozilla/5.0; Apache-HttpClient +http://www.linkedin.com)',
+  Applebot: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_5) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/13.1.1 Safari/605.1.15 (Applebot/0.1; +http://www.apple.com/go/applebot)',
+  'iMessage preview': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_11_1) AppleWebKit/601.2.4 (KHTML, like Gecko) Version/9.0.1 Safari/601.2.4 facebookexternalhit/1.1 Facebot Twitterbot/1.0',
+  AppleNewsBot: 'AppleNewsBot',
+  Pinterestbot: 'Mozilla/5.0 (compatible; Pinterestbot/1.0; +http://www.pinterest.com/bot.html)',
+  redditbot: 'Mozilla/5.0 (compatible; redditbot/1.0; +http://www.reddit.com/feedback)',
+  SkypeUriPreview: 'Mozilla/5.0 (Windows NT 6.1; WOW64) SkypeUriPreview Preview/0.5',
+  Googlebot: 'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)',
+  bingbot: 'Mozilla/5.0 (compatible; bingbot/2.0; +http://www.bing.com/bingbot.htm)',
+  Embedly: 'Mozilla/5.0 (compatible; Embedly/0.2; +http://support.embed.ly/)',
+  'generic bot': 'SomeNewBot/3.1',
+  'generic bot word': 'my link bot',
+  'generic crawler': 'AcmeCrawler 1.0',
+  'generic spider': 'Baiduspider/2.0',
+  'generic preview': 'LinkPreviewService/1.0',
+};
+for (const [name, ua] of Object.entries(previewAgents)) {
+  errors.length = 0;
+  const r = await tap('tiktok', {}, { 'x-forwarded-for': '1.2.3.4', 'user-agent': ua });
+  check(`${name}: same 302`, r.out.status === 302 && r.out.headers.location === '/?src=tiktok', r.out);
+  check(`${name}: no row`, r.rows.length === 0, r.rows);
+  check(`${name}: no limiter call`, r.rpcCalls.length === 0, r.rpcCalls.length);
+  check(`${name}: agent never logged`, !errors.some((e) => e.includes(ua)), errors);
+}
+const peopleAgents: Record<string, string> = {
+  'iPhone Safari': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1',
+  'Android Chrome': 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.6478.122 Mobile Safari/537.36',
+  'TikTok in-app': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 musical_ly_35.1.0 JsSdk/2.0 NetType/WIFI Channel/App Store ByteLocale/en Region/US ByteFullLocale/en WKWebView/1 BytedanceWebview/d8a21c6',
+  'Instagram in-app': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Instagram 337.0.3.23.54 (iPhone15,2; iOS 17_5; en_US; en; scale=3.00; 1179x2556; 614231253)',
+  'Android with a CUBOT phone': 'Mozilla/5.0 (Linux; Android 12; CUBOT X50 Build/SP1A) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
+};
+for (const [name, ua] of Object.entries(peopleAgents)) {
+  errors.length = 0;
+  const r = await tap('creators/jane', { save: 'ok' }, { 'x-forwarded-for': '5.6.7.8', 'user-agent': ua });
+  const row = r.rows[0] ?? {};
+  const keys = Object.keys(row).filter((k) => k !== 'table').sort();
+  check(`${name}: one row`, r.rows.length === 1 && row.channel === 'creators' && row.creator === 'jane', r.rows);
+  check(`${name}: row holds only channel and creator`, JSON.stringify(keys) === '["channel","creator"]', keys);
+  check(`${name}: row does not hold the agent`, !JSON.stringify(row).includes(ua.slice(0, 20)), row);
+  check(`${name}: 302`, r.out.status === 302 && r.out.headers.location === '/?src=creators', r.out);
+  const failed = await tap('tiktok', { save: 'error' }, { 'user-agent': ua });
+  check(`${name}: a failed save does not log the agent`, failed.out.status === 302 && !errors.some((e) => e.includes(ua.slice(0, 20))), errors);
+}
+
 clearInterval(keepAlive);
 process.stdout.write(`channelLinks: ${passes} passed, ${failures} failed\n`);
 if (failures > 0) process.exit(1);

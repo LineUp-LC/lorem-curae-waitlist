@@ -65,6 +65,28 @@ export function channelForSignup(src: unknown): Channel | null {
   return isKnownChannel(value) ? value : 'unknown';
 }
 
+/**
+ * Link previews and crawlers (a chat app or social site fetching the link to
+ * draw a card) are not people tapping: api/go.ts still forwards them but saves
+ * no row. The User-Agent is read only to decide this and is never stored or logged.
+ * Named agents match anywhere in the header, ignoring case.
+ */
+export const LINK_PREVIEW_AGENTS = [
+  'facebookexternalhit', 'Facebot', 'Twitterbot', 'Slackbot', 'Slack-ImgProxy', 'Discordbot',
+  'WhatsApp', 'TelegramBot', 'LinkedInBot', 'Applebot', 'AppleNewsBot', 'Pinterestbot', 'Pinterest/',
+  'redditbot', 'SkypeUriPreview', 'Googlebot', 'bingbot', 'Embedly',
+] as const;
+
+// The generic words. "bot" must stand alone or end a product name ("SomeBot/1.0"),
+// so a phone model such as "CUBOT X30" in a normal Android header is not caught.
+const GENERIC_PREVIEW_RE = /\bbot\b|bot\/|crawler|spider|preview/i;
+
+export function isLinkPreviewAgent(userAgent: string | undefined): boolean {
+  if (!userAgent) return false;
+  const ua = userAgent.toLowerCase();
+  return LINK_PREVIEW_AGENTS.some((name) => ua.includes(name.toLowerCase())) || GENERIC_PREVIEW_RE.test(userAgent);
+}
+
 /** The 302 target for a tap on this channel. */
 export function forwardUrl(channel: Channel, userAgent: string | undefined): string {
   const ua = userAgent ?? '';

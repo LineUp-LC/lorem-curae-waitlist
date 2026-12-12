@@ -1,14 +1,15 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { firstForwardedFor, underRequestLimit } from './_rateLimit.js';
-import { forwardUrl, parseGoPath } from './_channels.js';
+import { forwardUrl, isLinkPreviewAgent, parseGoPath } from './_channels.js';
 
 // ----------------------------------------------------------------------------
 // CHANNEL LINK: loremcurae.com/go/<channel> and /go/creators/<name>
 // (vercel.json rewrites both here as ?path=...).
 // Counts ONE tap row (channel, creator, time: nothing else, no address, phone
 // type, email or cookie) and ALWAYS forwards with a 302, even when the count
-// fails. Bounded: the tap's own request-limit check waits at most 800 ms and the
+// fails. A link preview or crawler (LINK_PREVIEW_AGENTS in api/_channels.ts) gets
+// the same 302 and no row. Bounded: the tap's own request-limit check waits at most 800 ms and the
 // save 1 s, so the person waits about 2 s at worst. Over the tap limit: forward,
 // no row. Every failure is one console.error line and never shown to the person.
 // ----------------------------------------------------------------------------
@@ -54,14 +55,18 @@ async function countTap(req: VercelRequest, makeClient: MakeClient, channel: str
 
 export async function handleGo(req: VercelRequest, res: VercelResponse, makeClient: MakeClient = defaultClient) {
   const { channel, creator } = parseGoPath(req.query?.path);
-  try {
-    await countTap(req, makeClient, channel, creator);
-  } catch (err) {
-    logError('channel_tap_save_failed', err);
+  const rawUa = req.headers['user-agent'];
+  const ua = Array.isArray(rawUa) ? rawUa[0] : rawUa; // read only, never stored or logged
+  // A link preview or crawler is forwarded the same way but never counted.
+  if (!isLinkPreviewAgent(ua)) {
+    try {
+      await countTap(req, makeClient, channel, creator);
+    } catch (err) {
+      logError('channel_tap_save_failed', err);
+    }
   }
-  const ua = req.headers['user-agent'];
   res.setHeader('Cache-Control', 'no-store'); // every tap reaches this function
-  res.setHeader('Location', forwardUrl(channel, Array.isArray(ua) ? ua[0] : ua));
+  res.setHeader('Location', forwardUrl(channel, ua));
   return res.status(302).end();
 }
 
