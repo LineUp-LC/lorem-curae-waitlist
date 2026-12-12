@@ -72,49 +72,64 @@ export function channelForSignup(src: unknown): Channel | null {
   return isKnownChannel(value) ? value : 'unknown';
 }
 
+// ----------------------------------------------------------------------------
+// WHO COUNTS AS A TAP (Ethan's rule: count only real browsers; never try to list
+// every bot on the internet). A row is saved ONLY for a GET whose User-Agent is on
+// the browser allowlist below AND carries no robot word. Everything else (an empty
+// agent, scripts, unknown agents, link previews, HEAD and other methods) gets the
+// same 302 with no row and no limiter call. The agent is read only here and is
+// never stored or logged.
+// ----------------------------------------------------------------------------
+
 /**
- * Link previews and crawlers (a chat app or social site fetching the link to
- * draw a card) are not people tapping: api/go.ts still forwards them but saves
- * no row. The User-Agent is read only to decide this and is never stored or logged.
- * Named agents match anywhere in the header, ignoring case.
+ * Real browsers, matched anywhere in the header (ignoring case): Safari, Chrome
+ * (CriOS on iPhone), Firefox (FxiOS), Edge (Edg, EdgiOS, EdgA), Samsung Internet,
+ * and the in-app browsers of TikTok, Instagram, Facebook, Snapchat, Pinterest and
+ * LinkedIn.
  */
-// Not "Pinterest/": Pinterest's in-app browser sends "[Pinterest/iOS]" and
-// "[Pinterest/Android]" for real people. Its fetcher ("Pinterest/0.2 (+...bot.html)")
-// is still caught by "bot/" in the generic words below.
+export const BROWSER_AGENT_TOKENS = [
+  'Safari/', 'Chrome/', 'CriOS/', 'Firefox/', 'FxiOS/', 'Edg/', 'EdgiOS/', 'EdgA/', 'SamsungBrowser/',
+  'musical_ly', 'BytedanceWebview', 'TikTok', 'Instagram', 'FBAN/', 'FBAV/', 'FB_IAB/',
+  'Snapchat', 'Pinterest', 'LinkedInApp',
+] as const;
+
+/**
+ * Named link previews and crawlers that look like browsers (iMessage's preview,
+ * for one, carries "Safari/" and "facebookexternalhit"). Not "Pinterest/":
+ * Pinterest's in-app browser sends "[Pinterest/iOS]" and "[Pinterest/Android]"
+ * for real people; its fetcher ("Pinterest/0.2 (+...bot.html)") has the robot word.
+ */
 export const LINK_PREVIEW_AGENTS = [
   'facebookexternalhit', 'Facebot', 'Twitterbot', 'Slackbot', 'Slack-ImgProxy', 'Discordbot',
   'WhatsApp', 'TelegramBot', 'LinkedInBot', 'Applebot', 'AppleNewsBot', 'Pinterestbot',
   'redditbot', 'SkypeUriPreview', 'Googlebot', 'bingbot', 'Embedly',
-  'Mastodon/', 'Cardyb', 'Iframely', 'Yahoo! Slurp',
 ] as const;
 
-// The generic words. "bot" must stand alone or end a product name ("SomeBot/1.0"),
+// The robot words. "bot" must stand alone or end a product name ("SomeBot/1.0"),
 // so a phone model such as "CUBOT X30" in a normal Android header is not caught.
-const GENERIC_PREVIEW_RE = /\bbot\b|bot\/|crawler|spider|preview/i;
+const ROBOT_WORD_RE = /\bbot\b|bot\/|crawler|spider|preview|HeadlessChrome|Lighthouse/i;
 
-// Fetchers and scripts that name themselves at the START of the header (Viber's
-// link fetcher, command-line tools, code libraries), plus a headless browser.
-// Anchored so an in-app browser that only mentions one of these later is not caught.
-const SCRIPT_AGENT_RE = /^(viber|curl|wget|python-requests|go-http-client|node-fetch|axios)\b/i;
-const HEADLESS_RE = /HeadlessChrome/i;
-
-export function isLinkPreviewAgent(userAgent: string | undefined): boolean {
-  if (!userAgent) return false;
-  const ua = userAgent.toLowerCase();
-  return LINK_PREVIEW_AGENTS.some((name) => ua.includes(name.toLowerCase())) || GENERIC_PREVIEW_RE.test(userAgent);
+function includesAny(ua: string, names: readonly string[]): boolean {
+  const lower = ua.toLowerCase();
+  return names.some((name) => lower.includes(name.toLowerCase()));
 }
 
-/**
- * True only for a visit a person made: a GET, with a User-Agent that is not a
- * link preview, crawler, script or headless browser. An empty or missing agent
- * is not a person. Everything else is forwarded the same way with no row and no
- * limiter call. The agent is read only here and is never stored or logged.
- */
+/** True when the agent carries a robot word or names a known link preview. */
+export function hasRobotWord(userAgent: string): boolean {
+  return ROBOT_WORD_RE.test(userAgent) || includesAny(userAgent, LINK_PREVIEW_AGENTS);
+}
+
+/** True when the agent is on the real-browser allowlist. */
+export function isBrowserAgent(userAgent: string): boolean {
+  return includesAny(userAgent, BROWSER_AGENT_TOKENS);
+}
+
+/** The one test api/go.ts uses: a GET from a real browser with no robot word. */
 export function isCountableTap(method: string | undefined, userAgent: string | undefined): boolean {
   if ((method ?? '').toUpperCase() !== 'GET') return false;
   const ua = (userAgent ?? '').trim();
   if (!ua) return false;
-  return !isLinkPreviewAgent(ua) && !SCRIPT_AGENT_RE.test(ua) && !HEADLESS_RE.test(ua);
+  return isBrowserAgent(ua) && !hasRobotWord(ua);
 }
 
 /** The 302 target for a tap on this channel. */

@@ -10,9 +10,10 @@ import { forwardUrl, isCountableTap, parseGoPath, TAP_LIMIT_PER_WINDOW } from '.
 // ALWAYS forwards with a 302 first, then counts ONE tap row (channel, creator,
 // time: nothing else, no address, phone type, email or cookie) in the background
 // through waitUntil, so the person never waits for the count.
-// Counted only for a person's visit (isCountableTap in api/_channels.ts): a GET
-// from a browser. A link preview, crawler, script, headless browser, empty agent
-// or any other method gets the same 302 with no row and no limiter call.
+// Counted only for a real browser's GET (isCountableTap in api/_channels.ts: the
+// browser allowlist, minus robot words). Anything else (an empty or unknown
+// agent, scripts, previews, HEAD or any other method) gets the same 302 with no
+// row and no limiter call.
 // Bounded: the limiter waits at most 800 ms and the save 1 s. Over the tap limit
 // (TAP_LIMIT_PER_WINDOW per address): no row. Every failure is one console.error
 // line and never shown to the person.
