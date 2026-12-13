@@ -12,10 +12,12 @@ export const FOUNDING_WELCOME_LOGO_URL = 'https://loremcurae.com/email/curae-ema
 
 // The person's stored founding_number (waitlist #43) prints "#N"; a missing one (null,
 // or not a positive whole number) prints the rank-free paragraph, never "#undefined".
+// Since Dec 12 2026 the number moves down when someone ahead leaves, so the email says
+// it is the number TODAY (Ethan: future emails say "your founding number today").
 export function foundingPositionBlock(foundingNumber: number | null): string {
   if (foundingNumber !== null && Number.isInteger(foundingNumber) && foundingNumber > 0) {
     return `<p style="margin:0;font-family:'Cormorant Garamond',Georgia,'Times New Roman',serif;font-size:56px;line-height:1.05;font-weight:500;color:#A35F42;">#${foundingNumber}</p>
-<p style="margin:8px 0 0 0;font-size:16px;line-height:1.5;color:#0F0F0F;">on the founding member list. You'll be among the first to hear when access opens.</p>`;
+<p style="margin:8px 0 0 0;font-size:16px;line-height:1.5;color:#0F0F0F;">is your founding number today. You'll be among the first to hear when access opens.</p>`;
   }
   return `<p style="margin:0;font-size:16px;line-height:1.5;color:#0F0F0F;">You'll be among the first to hear when access opens.</p>`;
 }

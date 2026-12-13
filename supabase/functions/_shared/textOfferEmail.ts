@@ -33,7 +33,7 @@ export const TEXT_OFFER_SEND_TIMEOUT_MS = 8000;
 // with the name already HTML-escaped, or "Hi there,". Never pass a raw name.
 //
 // THE 100 IN THE EMAIL IS THE TEXT POOL, NOT THE FOUNDING CAP. They are unrelated and
-// coincidentally equal since 2026-09-18, when the founding cap moved 1000 -> 100.
+// both 100 from 2026-09-18 until the founding cap moved to 500 on Dec 12 2026.
 // This one is text_opt_in_config.slots_remaining: a mutable counter, decremented on
 // accept, that cascades to the next person when someone declines. The founding cap is
 // MAX_FOUNDING_MEMBERS (src/lib/foundingMembers.ts) and the founding_member_slots view.

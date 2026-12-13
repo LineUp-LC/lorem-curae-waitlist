@@ -18,6 +18,7 @@ import { DeleteUserPanel } from './DeleteUserPanel';
 import { RegenerateTokenPanel } from './RegenerateTokenPanel';
 import { OutreachPanel } from './OutreachPanel';
 import { OUTREACH_REMOVED, type OutreachRecord } from '@/lib/outreachStatus';
+import { MAX_FOUNDING_MEMBERS } from '@/lib/foundingMembers';
 
 // ============================================================================
 // TYPES
@@ -235,7 +236,6 @@ export default function UserDetailPage() {
         first_name: result.user.first_name,
         wave_number: result.user.wave_number,
         status: result.user.status,
-        is_founding_member: result.user.is_founding_member,
         is_founding_member_creator: result.user.is_founding_member_creator,
         is_creator: result.user.is_creator,
         creator_wave_number: result.user.creator_wave_number,
@@ -472,7 +472,7 @@ export default function UserDetailPage() {
           <div className="mt-2 flex flex-wrap items-center gap-2">
             {user.waitlist_position !== null && (
               <Badge variant="default">
-                Position {user.waitlist_position}
+                Spot today {user.waitlist_position}
                 {neighbors.index !== null && neighbors.total !== null
                   ? ` (${neighbors.index} of ${neighbors.total})`
                   : ''}
@@ -486,7 +486,7 @@ export default function UserDetailPage() {
             </Badge>
             {user.is_founding_member && (
               <Badge variant="purple">
-                {user.founding_number != null ? `Founding #${user.founding_number}` : 'Founding member'}
+                {user.founding_number != null ? `Founding # today ${user.founding_number}` : 'Founding member'}
               </Badge>
             )}
             {user.is_tester && <Badge variant="info">Tester</Badge>}
@@ -757,13 +757,14 @@ export default function UserDetailPage() {
           </div>
 
           <div className="mt-6 space-y-4 border-t border-sage-100 pt-6">
+            {/* Read-only since Dec 12 2026: the database sets it from the list order
+                (the first MAX_FOUNDING_MEMBERS people), and refuses a direct write. */}
             <Toggle
               label="Founding member"
-              description="Grants founding standing on this record. Turning it on gives the next founding number; turning it off clears the number."
-              checked={Boolean(form.is_founding_member)}
-              onChange={(e) =>
-                setForm((f) => ({ ...f, is_founding_member: e.target.checked }))
-              }
+              description={`Set by their spot: the first ${MAX_FOUNDING_MEMBERS} people on the list are founding members, with the same number. Not editable.`}
+              checked={Boolean(user.is_founding_member)}
+              disabled
+              readOnly
             />
 
             <Toggle
@@ -836,7 +837,6 @@ export default function UserDetailPage() {
                     first_name: user.first_name,
                     wave_number: user.wave_number,
                     status: user.status,
-                    is_founding_member: user.is_founding_member,
                     is_founding_member_creator: user.is_founding_member_creator,
                     is_creator: user.is_creator,
                     creator_wave_number: user.creator_wave_number,
@@ -874,7 +874,7 @@ export default function UserDetailPage() {
               value={user.updated_at ? formatDate(user.updated_at) : 'Never'}
             />
             <Fact
-              label="Position"
+              label="Spot today"
               value={user.waitlist_position ?? 'Not assigned'}
             />
             <Fact label="Segment" value={user.segment ?? 'Not set'} />

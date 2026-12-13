@@ -71,18 +71,21 @@ function adminSendRefusal(check: SendCheck): { status: number; error: string } |
 //
 // It previously spread the whole request body into the UPDATE with no filter,
 // so any admin-authed caller could write ANY column -- waitlist_position
-// (which decides founding classification, positions <= 100), unsubscribe_token
+// (the one spot number: spots 1..500 are the founding numbers), unsubscribe_token
 // (which would silently invalidate the unsubscribe link already sitting in
 // people's inboxes), unsubscribed_at, created_at, even email. Closed
 // 2026-09-18.
 //
-// The list is admin DECISIONS only. Three deliberate exclusions:
-//   - waitlist_position: the running order (it decided founding classification
-//     until waitlist #43). No use case has been stated for editing it by hand,
-//     and it is one of the two columns that made the open write a real hole.
-//   - founding_number (waitlist #43) is not listed either: it is stamped once by
-//     the database and never renumbered. Toggling is_founding_member gives or
-//     clears it (trg_sync_founding_number); a direct write is ignored there.
+// The list is admin DECISIONS only. Deliberate exclusions:
+//   - waitlist_position: the person's spot, set by the database from the list
+//     order (one rule since Dec 12 2026). It is one of the two columns that
+//     made the open write a real hole, and the database now refuses a direct
+//     write to it too.
+//   - founding_number and is_founding_member are not listed either (Dec 12 2026,
+//     one spot number): the database sets both from the list order, the same
+//     number as waitlist_position for the first MAX_FOUNDING_MEMBERS people
+//     (migration 20261212230000_one_spot_number.sql). A direct write is refused
+//     there (FC002), so the admin founding switch is read-only.
 //   - has_access: owned by the grant-access action, which does more than set
 //     the boolean. Setting it here would look like granting access and would
 //     not grant it.
@@ -97,7 +100,6 @@ const UPDATABLE_USER_COLUMNS = new Set([
   'first_name',
   'wave_number',
   'status',
-  'is_founding_member',
   'is_founding_member_creator',
   'is_creator',
   'creator_wave_number',
@@ -119,9 +121,11 @@ const VALID_WAITLIST_STATUSES = new Set(['active', 'waiting_for_next_wave']);
 const ADMIN_WAITLIST_COLUMNS =
   'id, email, first_name, created_at, updated_at, wave_number, status, segment, wants_beta, wants_tester_access, is_tester, is_creator, is_founding_member, is_founding_member_creator, creator_wave_number, price_locked, waitlist_position, founding_number, unsubscribed_at, has_access, phone_number, text_opt_in';
 
-// The database's answer when turning founding on would pass the 100 cap
-// (sync_founding_number, migration 20261125042640_founding_cap_on_switch.sql).
-const FOUNDING_CAP_FULL_CODE = 'FC001';
+// The database's answer to a direct write of a spot or founding number
+// (guard_spot_numbers, migration 20261212230000_one_spot_number.sql). This
+// endpoint cannot send one (none of those columns is updatable); the mapping is
+// here so a future change that tries gets a readable answer, not a 500.
+const SPOT_NUMBERS_LOCKED_CODE = 'FC002';
 
 // Helper: Validate admin auth
 function validateAdminAuth(req: VercelRequest, adminSecret: string): boolean {
@@ -315,10 +319,8 @@ async function handleUpdateUser(supabase: SupabaseClient, req: VercelRequest, re
     .select(ADMIN_WAITLIST_COLUMNS)
     .single();
 
-  // Turning founding on past the cap is refused by the database trigger and
-  // nothing is written (#44).
-  if (error?.code === FOUNDING_CAP_FULL_CODE) {
-    return res.status(409).json({ error: 'Founding spots are full (100 of 100). Nothing was changed.' });
+  if (error?.code === SPOT_NUMBERS_LOCKED_CODE) {
+    return res.status(409).json({ error: 'Spots and founding numbers follow the list order and cannot be edited. Nothing was changed.' });
   }
   if (error) return res.status(500).json({ error: 'Failed to update user' });
   if (!data) return res.status(404).json({ error: 'User not found' });
@@ -1042,8 +1044,8 @@ async function handleGetWaitlistUser(supabase: SupabaseClient, req: VercelReques
     .order('sent_at', { ascending: true });
 
   // Neighbours for prev/next, ordered by waitlist_position.
-  // Positions are SPARSE (live range is 2..22 across 21 rows), so this steps to
-  // the adjacent ROW and never to position +/- 1.
+  // Spots are one number, 1..N with no gaps among people still in line; removed
+  // people have none, so this steps to the adjacent ROW, not to position +/- 1.
   let prev: { email: string; waitlist_position: number } | null = null;
   let next: { email: string; waitlist_position: number } | null = null;
   let index: number | null = null;
@@ -1202,8 +1204,8 @@ async function handleUpdateOutreach(supabase: SupabaseClient, req: VercelRequest
     return res.status(409).json({ error: 'Undoing Removed needs confirmation. They may get emails again.' });
   }
 
-  // Undo goes through undo_waitlist_removed below (it re-checks the founding
-  // cap in the same database step), so only a plain status change is patched.
+  // Undo goes through undo_waitlist_removed below (the person goes to the end of
+  // the line in the same database step), so only a plain status change is patched.
   if (nextStatus !== undefined && !toRemoved && !undoRemoved && nextStatus !== current.status) {
     patch.outreach_status = nextStatus;
   }
@@ -1229,7 +1231,9 @@ async function handleUpdateOutreach(supabase: SupabaseClient, req: VercelRequest
     }
   }
 
-  // Decision 3a: if founding spots are full, they come back without the badge.
+  // A person put back goes to the END of the line (Ethan, Dec 12 2026). With the
+  // founding spots full they come back without a founding number (and, as before,
+  // without its locked price).
   if (undoRemoved) {
     const { data: undone, error: undoErr } = await supabase.rpc('undo_waitlist_removed', {
       p_waitlist_id: user.id,
@@ -1245,7 +1249,7 @@ async function handleUpdateOutreach(supabase: SupabaseClient, req: VercelRequest
     }
     const kept = firstEmbedded(undone as { founding_kept: boolean } | { founding_kept: boolean }[] | null)?.founding_kept;
     if (kept === false) {
-      warnings.push('Founding spots are full, so they return without the founding badge or its locked price.');
+      warnings.push('They go to the end of the line. Founding spots are full, so they return without a founding number or its locked price.');
     }
   }
 
