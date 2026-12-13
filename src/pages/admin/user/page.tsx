@@ -472,7 +472,7 @@ export default function UserDetailPage() {
           <div className="mt-2 flex flex-wrap items-center gap-2">
             {user.waitlist_position !== null && (
               <Badge variant="default">
-                Position {user.waitlist_position}
+                Spot today {user.waitlist_position}
                 {neighbors.index !== null && neighbors.total !== null
                   ? ` (${neighbors.index} of ${neighbors.total})`
                   : ''}
@@ -486,7 +486,7 @@ export default function UserDetailPage() {
             </Badge>
             {user.is_founding_member && (
               <Badge variant="purple">
-                {user.founding_number != null ? `Founding #${user.founding_number}` : 'Founding member'}
+                {user.founding_number != null ? `Founding # today ${user.founding_number}` : 'Founding member'}
               </Badge>
             )}
             {user.is_tester && <Badge variant="info">Tester</Badge>}
@@ -874,7 +874,7 @@ export default function UserDetailPage() {
               value={user.updated_at ? formatDate(user.updated_at) : 'Never'}
             />
             <Fact
-              label="Position"
+              label="Spot today"
               value={user.waitlist_position ?? 'Not assigned'}
             />
             <Fact label="Segment" value={user.segment ?? 'Not set'} />

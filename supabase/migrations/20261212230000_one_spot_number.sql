@@ -1,6 +1,6 @@
 -- ============================================================================
--- NOT APPLIED. Written and printed only (Ethan, Dec 12 2026). HQ applies it after
--- Ethan types "apply". Do not apply from a build session.
+-- APPLIED to production Dec 12 2026 by HQ after Ethan's 'apply', recorded as
+-- version 20261213000318 (founding_500_one_number); VERIFY 1-10 read back.
 --
 -- BEFORE APPLYING, HQ MUST RE-READ THE LIVE DEFINITION OF EVERY OBJECT THIS FILE
 -- REPLACES and run the PRE-APPLY CHECK below. The definitions here were written

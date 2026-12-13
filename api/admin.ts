@@ -71,7 +71,7 @@ function adminSendRefusal(check: SendCheck): { status: number; error: string } |
 //
 // It previously spread the whole request body into the UPDATE with no filter,
 // so any admin-authed caller could write ANY column -- waitlist_position
-// (which decides founding classification, positions <= 100), unsubscribe_token
+// (the one spot number: spots 1..500 are the founding numbers), unsubscribe_token
 // (which would silently invalidate the unsubscribe link already sitting in
 // people's inboxes), unsubscribed_at, created_at, even email. Closed
 // 2026-09-18.
@@ -1044,8 +1044,8 @@ async function handleGetWaitlistUser(supabase: SupabaseClient, req: VercelReques
     .order('sent_at', { ascending: true });
 
   // Neighbours for prev/next, ordered by waitlist_position.
-  // Positions are SPARSE (live range is 2..22 across 21 rows), so this steps to
-  // the adjacent ROW and never to position +/- 1.
+  // Spots are one number, 1..N with no gaps among people still in line; removed
+  // people have none, so this steps to the adjacent ROW, not to position +/- 1.
   let prev: { email: string; waitlist_position: number } | null = null;
   let next: { email: string; waitlist_position: number } | null = null;
   let index: number | null = null;

@@ -420,7 +420,7 @@ export default function SupabaseWaitlistForm({
               {status === 'duplicate'
                 ? "You're already on the waitlist"
                 : showFoundingMember
-                  ? `You're in, Founding Member #${foundingNumber}.`
+                  ? `You're in, Founding Member #${foundingNumber} today.`
                   : successHeading}
             </h3>
             <p className="text-sage-600 text-lg font-light">

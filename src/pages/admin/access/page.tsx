@@ -68,7 +68,7 @@ interface GrantResult {
 
 function getRoleLabel(user: WaitlistUser): string {
   if (user.is_founding_member) {
-    return user.founding_number != null ? `Founding #${user.founding_number}` : 'Founding';
+    return user.founding_number != null ? `Founding # today ${user.founding_number}` : 'Founding';
   }
   if (user.wants_tester_access) return user.is_creator ? 'Tester Creator' : 'Tester';
   if (user.is_creator && user.creator_wave_number) return `Creator C${user.creator_wave_number}`;
